@@ -11,6 +11,16 @@ export async function createNotification(userId: number, type: string, message: 
   });
 }
 
+/**
+ * Fire-and-forget notification. Notifications are a side effect of the main
+ * operation, so they must not add latency to (or fail) the user's request.
+ */
+export function notify(userId: number, type: string, message: string): void {
+  createNotification(userId, type, message).catch((err) => {
+    console.error(`[notification] failed to deliver ${type} to user ${userId}`, err);
+  });
+}
+
 export async function getUserNotifications(userId: number, limit = 30) {
   return prisma.notification.findMany({
     where: { userId },
@@ -29,22 +39,17 @@ export async function getUnreadNotificationCount(userId: number) {
 }
 
 export async function markNotificationAsRead(notificationId: number, userId: number) {
-  const notification = await prisma.notification.findUnique({
-    where: { id: notificationId },
+  // Scoped update: avoids the read-then-write round trip and leaks nothing.
+  const result = await prisma.notification.updateMany({
+    where: { id: notificationId, userId },
+    data: { isRead: true },
   });
 
-  if (!notification) {
+  if (result.count === 0) {
     throw new ApiError(404, 'Notification not found');
   }
 
-  if (notification.userId !== userId) {
-    throw new ApiError(403, 'You do not have permission to access this notification');
-  }
-
-  return prisma.notification.update({
-    where: { id: notificationId },
-    data: { isRead: true },
-  });
+  return prisma.notification.findUnique({ where: { id: notificationId } });
 }
 
 export async function markAllNotificationsAsRead(userId: number) {
@@ -58,19 +63,11 @@ export async function markAllNotificationsAsRead(userId: number) {
 }
 
 export async function deleteNotification(notificationId: number, userId: number) {
-  const notification = await prisma.notification.findUnique({
-    where: { id: notificationId },
+  const result = await prisma.notification.deleteMany({
+    where: { id: notificationId, userId },
   });
 
-  if (!notification) {
+  if (result.count === 0) {
     throw new ApiError(404, 'Notification not found');
   }
-
-  if (notification.userId !== userId) {
-    throw new ApiError(403, 'You do not have permission to delete this notification');
-  }
-
-  return prisma.notification.delete({
-    where: { id: notificationId },
-  });
 }

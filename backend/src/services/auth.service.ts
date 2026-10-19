@@ -5,9 +5,19 @@ import { signToken } from '../utils/jwt';
 import type { RegisterInput, LoginInput } from '../validators/auth.validator';
 
 const SALT_ROUNDS = 12;
+const publicUserSelect = {
+  id: true,
+  name: true,
+  email: true,
+  role: true,
+  phone: true,
+} as const;
 
 export async function registerUser(input: RegisterInput) {
-  const existing = await prisma.user.findUnique({ where: { email: input.email } });
+  const existing = await prisma.user.findUnique({
+    where: { email: input.email },
+    select: { id: true },
+  });
   if (existing) {
     throw new ApiError(409, 'An account with this email already exists');
   }
@@ -22,6 +32,7 @@ export async function registerUser(input: RegisterInput) {
       phone: input.phone,
       role: input.role,
     },
+    select: publicUserSelect,
   });
 
   const token = signToken({ userId: user.id, role: user.role });
@@ -39,6 +50,7 @@ export async function loginUser(input: LoginInput) {
     throw new ApiError(401, 'Invalid email or password');
   }
 
+  const { passwordHash: _passwordHash, createdAt: _createdAt, updatedAt: _updatedAt, ...safeUser } = user;
   const token = signToken({ userId: user.id, role: user.role });
-  return { user, token };
+  return { user: safeUser, token };
 }

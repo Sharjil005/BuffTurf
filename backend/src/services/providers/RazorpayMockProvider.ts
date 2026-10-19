@@ -34,7 +34,12 @@ export class RazorpayMockProvider implements PaymentProvider {
       .createHmac('sha256', RAZORPAY_MOCK_KEY_SECRET)
       .update(payload)
       .digest('hex');
-    return expectedSignature === signature;
+
+    const expected = Buffer.from(expectedSignature, 'utf8');
+    const provided = Buffer.from(signature, 'utf8');
+    // timingSafeEqual throws on length mismatch, so guard first.
+    if (expected.length !== provided.length) return false;
+    return crypto.timingSafeEqual(expected, provided);
   }
 
   /** Legacy single-step charge (used by old payForBooking path) */

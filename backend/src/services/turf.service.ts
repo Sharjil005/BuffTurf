@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../config/db';
 import { ApiError } from '../utils/ApiError';
 import type { CreateTurfInput, UpdateTurfInput, GetTurfsQuery } from '../validators/turf.validator';
@@ -110,34 +111,63 @@ export async function deleteTurfImage(
   await prisma.turfImage.delete({ where: { id: imageId } });
 }
 
+interface TurfAggregate {
+  id: number;
+  startingPrice: number | null;
+  avgRating: number;
+  reviewCount: number;
+}
+
+/**
+ * Compute per-turf price/rating aggregates in the database, then apply
+ * price/rating filters and sorting on that compact index. Only the rows for the
+ * requested page are hydrated — the previous implementation loaded every
+ * matching turf (with images, sports, slots and reviews) into memory.
+ */
+async function getTurfAggregates(where: Prisma.TurfWhereInput): Promise<TurfAggregate[]> {
+  const turfs = await prisma.turf.findMany({ where, select: { id: true } });
+  if (turfs.length === 0) return [];
+  const turfIds = turfs.map((t) => t.id);
+
+  const [priceGroups, ratingGroups] = await Promise.all([
+    prisma.timeSlot.groupBy({
+      by: ['turfId'],
+      where: { turfId: { in: turfIds }, isActive: true },
+      _min: { price: true },
+    }),
+    prisma.review.groupBy({
+      by: ['turfId'],
+      where: { turfId: { in: turfIds } },
+      _avg: { rating: true },
+      _count: { rating: true },
+    }),
+  ]);
+
+  const priceByTurf = new Map(priceGroups.map((g) => [g.turfId, g._min.price]));
+  const ratingByTurf = new Map(
+    ratingGroups.map((g) => [g.turfId, { avg: g._avg.rating ?? 0, count: g._count.rating }])
+  );
+
+  return turfIds.map((id) => {
+    const rating = ratingByTurf.get(id);
+    return {
+      id,
+      startingPrice: priceByTurf.has(id) ? Number(priceByTurf.get(id)) : null,
+      avgRating: rating?.avg ?? 0,
+      reviewCount: rating?.count ?? 0,
+    };
+  });
+}
+
 export async function getTurfs(query: GetTurfsQuery) {
   const { search, city, sportId, minPrice, maxPrice, minRating, sortBy, page, limit } = query;
 
-  const where: any = { status: 'APPROVED' };
+  const where: Prisma.TurfWhereInput = { status: 'APPROVED' };
   if (search) where.name = { contains: search };
   if (city) where.city = { contains: city };
   if (sportId) where.turfSports = { some: { sportId } };
 
-  const turfs = await prisma.turf.findMany({
-    where,
-    include: {
-      images: true,
-      turfSports: { include: { sport: true } },
-      timeSlots: { where: { isActive: true }, select: { price: true } },
-      reviews: { select: { rating: true } },
-    },
-  });
-
-  let results = turfs.map((turf) => {
-    const prices = turf.timeSlots.map((s) => Number(s.price));
-    const startingPrice = prices.length ? Math.min(...prices) : null;
-    const avgRating = turf.reviews.length
-      ? turf.reviews.reduce((sum, r) => sum + r.rating, 0) / turf.reviews.length
-      : 0;
-
-    const { timeSlots, reviews, ...rest } = turf;
-    return { ...rest, startingPrice, avgRating, reviewCount: reviews.length };
-  });
+  let results = await getTurfAggregates(where);
 
   if (minPrice !== undefined) {
     results = results.filter((t) => t.startingPrice !== null && t.startingPrice >= minPrice);
@@ -160,8 +190,28 @@ export async function getTurfs(query: GetTurfsQuery) {
   }
 
   const total = results.length;
-  const start = (page - 1) * limit;
-  const paginated = results.slice(start, start + limit);
+  const pageSlice = results.slice((page - 1) * limit, page * limit);
+  const pageIds = pageSlice.map((t) => t.id);
 
-  return { turfs: paginated, total, page, totalPages: Math.ceil(total / limit) };
+  if (pageIds.length === 0) {
+    return { turfs: [], total, page, totalPages: Math.ceil(total / limit) };
+  }
+
+  const rows = await prisma.turf.findMany({
+    where: { id: { in: pageIds } },
+    include: {
+      images: true,
+      turfSports: { include: { sport: true } },
+    },
+  });
+
+  const rowById = new Map(rows.map((row) => [row.id, row]));
+  const turfs = pageSlice.map((aggregate) => ({
+    ...rowById.get(aggregate.id)!,
+    startingPrice: aggregate.startingPrice,
+    avgRating: aggregate.avgRating,
+    reviewCount: aggregate.reviewCount,
+  }));
+
+  return { turfs, total, page, totalPages: Math.ceil(total / limit) };
 }

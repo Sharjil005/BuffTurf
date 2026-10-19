@@ -11,7 +11,7 @@ export default function Card({
 }) {
   return (
     <div
-      className={`relative rounded-2xl border border-emerald-500/10 bg-[#101A15]/90 backdrop-blur-md p-6 text-slate-100 shadow-xl ${
+      className={`relative rounded-2xl border border-emerald-500/10 bg-[#101A15]/90 text-slate-100 shadow-xl transition-all duration-200 ${
         hoverEffect ? 'glass-panel-hover' : ''
       } ${className}`}
     >

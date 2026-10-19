@@ -1,6 +1,6 @@
 import { prisma } from '../config/db';
 import { ApiError } from '../utils/ApiError';
-import { createNotification } from './notification.service';
+import { notify } from './notification.service';
 
 export async function getPlatformStats() {
   const [totalUsers, totalTurfs, totalBookings, pendingTurfs, totalRevenue] = await Promise.all([
@@ -54,7 +54,7 @@ export async function updateTurfStatus(turfId: number, status: 'APPROVED' | 'REJ
     ? `Great news! Your turf listing "${turf.name}" has been approved by Admin.`
     : `Your turf listing "${turf.name}" was not approved by Admin.`;
 
-  await createNotification(turf.ownerId, type, msg);
+  notify(turf.ownerId, type, msg);
 
   return updatedTurf;
 }

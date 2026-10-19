@@ -96,8 +96,11 @@ export async function uploadTurfImage(turfId: number, file: File): Promise<TurfI
   return res.data.image;
 }
 
-export async function getTurfs(params?: GetTurfsParams): Promise<GetTurfsResponse> {
-  const res = await api.get('/turfs', { params });
+export async function getTurfs(
+  params?: GetTurfsParams,
+  signal?: AbortSignal
+): Promise<GetTurfsResponse> {
+  const res = await api.get('/turfs', { params, signal });
   return res.data;
 }
 

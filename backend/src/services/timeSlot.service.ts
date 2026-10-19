@@ -106,23 +106,22 @@ export async function getAvailability(turfId: number, dateStr: string) {
   }
   const dayOfWeek = dateObj.getUTCDay();
 
+  // Single query: fetch the day's slots with only the bookings that hold a slot
+  // (activeKey is null for cancelled bookings) instead of a second round-trip.
   const slots = await prisma.timeSlot.findMany({
     where: { turfId, dayOfWeek, isActive: true },
     orderBy: { startTime: 'asc' },
+    include: {
+      bookings: {
+        where: { bookingDate: dateObj, activeKey: { not: null } },
+        select: { id: true },
+        take: 1,
+      },
+    },
   });
 
-  const activeKeys = slots.map((s) => `${s.id}#${dateStr}`);
-  const bookedSlotIds = new Set(
-    (
-      await prisma.booking.findMany({
-        where: { activeKey: { in: activeKeys } },
-        select: { timeSlotId: true },
-      })
-    ).map((b) => b.timeSlotId)
-  );
-
-  return slots.map((slot) => ({
+  return slots.map(({ bookings, ...slot }) => ({
     ...slot,
-    isBooked: bookedSlotIds.has(slot.id),
+    isBooked: bookings.length > 0,
   }));
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getTurfs, getSports, type DiscoveryTurf, type Sport } from '../services/api/turf';
 import { useDebounce } from '../hooks/useDebounce';
@@ -33,26 +33,51 @@ export default function Discovery() {
   const debouncedCity = useDebounce(city, 400);
 
   useEffect(() => {
-    getSports().then(setSports);
+    getSports().then(setSports).catch(() => {});
   }, []);
 
-  useEffect(() => {
-    setIsLoading(true);
-    getTurfs({
-      search: debouncedSearch || undefined,
-      city: debouncedCity || undefined,
-      sportId: sportId || undefined,
-      minRating: minRating || undefined,
-      sortBy,
-      page,
-    })
-      .then(setData)
-      .finally(() => setIsLoading(false));
-  }, [debouncedSearch, debouncedCity, sportId, minRating, sortBy, page]);
+  const filtersRef = useRef({ search: debouncedSearch, city: debouncedCity, sportId, minRating, sortBy });
 
   useEffect(() => {
-    setPage(1);
-  }, [debouncedSearch, debouncedCity, sportId, minRating, sortBy]);
+    const prev = filtersRef.current;
+    const filtersChanged =
+      prev.search !== debouncedSearch ||
+      prev.city !== debouncedCity ||
+      prev.sportId !== sportId ||
+      prev.minRating !== minRating ||
+      prev.sortBy !== sortBy;
+
+    if (filtersChanged) {
+      filtersRef.current = { search: debouncedSearch, city: debouncedCity, sportId, minRating, sortBy };
+      // Restart pagination; skip this request so we don't fetch page N then page 1.
+      if (page !== 1) {
+        setPage(1);
+        return;
+      }
+    }
+
+    const controller = new AbortController();
+    setIsLoading(true);
+    getTurfs(
+      {
+        search: debouncedSearch || undefined,
+        city: debouncedCity || undefined,
+        sportId: sportId || undefined,
+        minRating: minRating || undefined,
+        sortBy,
+        page,
+      },
+      controller.signal
+    )
+      .then(setData)
+      .catch((err) => {
+        if (!controller.signal.aborted) console.error(err);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setIsLoading(false);
+      });
+    return () => controller.abort();
+  }, [debouncedSearch, debouncedCity, sportId, minRating, sortBy, page]);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">

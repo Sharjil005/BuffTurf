@@ -19,25 +19,59 @@ export async function getOwnerAnalytics(ownerId: number) {
     };
   }
 
-  const [totalBookings, totalSlotsCount, payments, bookingsWithSlot] = await Promise.all([
+  const thirtyDaysAgo = new Date();
+  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+
+  const sixMonthsAgo = new Date();
+  sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
+  sixMonthsAgo.setDate(1);
+  sixMonthsAgo.setHours(0, 0, 0, 0);
+
+  const [
+    totalBookings,
+    totalSlotsCount,
+    recentBookingsCount,
+    revenueAggregate,
+    payments,
+    slotGroups,
+    sportGroups,
+  ] = await Promise.all([
     prisma.booking.count({ where: { turfId: { in: turfIds }, status: { not: 'CANCELLED' } } }),
     prisma.timeSlot.count({ where: { turfId: { in: turfIds }, isActive: true } }),
-    prisma.payment.findMany({
+    prisma.booking.count({
+      where: {
+        turfId: { in: turfIds },
+        status: { not: 'CANCELLED' },
+        bookingDate: { gte: thirtyDaysAgo },
+      },
+    }),
+    prisma.payment.aggregate({
       where: { booking: { turfId: { in: turfIds } }, status: 'SUCCESS' },
+      _sum: { amount: true },
+    }),
+    prisma.payment.findMany({
+      where: {
+        booking: { turfId: { in: turfIds } },
+        status: 'SUCCESS',
+        createdAt: { gte: sixMonthsAgo },
+      },
       select: { amount: true, createdAt: true },
     }),
-    prisma.booking.findMany({
+    prisma.booking.groupBy({
+      by: ['timeSlotId'],
       where: { turfId: { in: turfIds }, status: { not: 'CANCELLED' } },
-      include: { timeSlot: true, sport: true },
+      _count: { timeSlotId: true },
+    }),
+    prisma.booking.groupBy({
+      by: ['sportId'],
+      where: { turfId: { in: turfIds }, status: { not: 'CANCELLED' } },
+      _count: { sportId: true },
     }),
   ]);
 
-  const totalRevenue = payments.reduce((sum, p) => sum + Number(p.amount), 0);
+  const totalRevenue = Number(revenueAggregate._sum.amount ?? 0);
 
   // Occupancy Rate: Bookings in past 30 days vs (Slots * 30)
-  const thirtyDaysAgo = new Date();
-  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-  const recentBookingsCount = bookingsWithSlot.filter((b) => new Date(b.bookingDate) >= thirtyDaysAgo).length;
   const maxPossibleBookings = totalSlotsCount * 30;
   const occupancyRate = maxPossibleBookings > 0 ? Math.round((recentBookingsCount / maxPossibleBookings) * 100) : 0;
 
@@ -59,13 +93,23 @@ export async function getOwnerAnalytics(ownerId: number) {
 
   const monthlyRevenue = Array.from(monthlyMap.entries()).map(([month, revenue]) => ({ month, revenue }));
 
+  const [slotRows, sportRows] = await Promise.all([
+    prisma.timeSlot.findMany({
+      where: { id: { in: slotGroups.map((g) => g.timeSlotId) } },
+      select: { id: true, startTime: true },
+    }),
+    prisma.sport.findMany({
+      where: { id: { in: sportGroups.map((g) => g.sportId) } },
+      select: { id: true, name: true },
+    }),
+  ]);
+
   // Peak Slot Hours
+  const slotTimeById = new Map(slotRows.map((s) => [s.id, s.startTime]));
   const hourMap = new Map<string, number>();
-  bookingsWithSlot.forEach((b) => {
-    if (b.timeSlot) {
-      const time = b.timeSlot.startTime;
-      hourMap.set(time, (hourMap.get(time) || 0) + 1);
-    }
+  slotGroups.forEach((g) => {
+    const time = slotTimeById.get(g.timeSlotId);
+    if (time) hourMap.set(time, (hourMap.get(time) || 0) + g._count.timeSlotId);
   });
   const peakHours = Array.from(hourMap.entries())
     .map(([time, count]) => ({ time, count }))
@@ -73,11 +117,11 @@ export async function getOwnerAnalytics(ownerId: number) {
     .slice(0, 5);
 
   // Sport distribution
+  const sportNameById = new Map(sportRows.map((s) => [s.id, s.name]));
   const sportMap = new Map<string, number>();
-  bookingsWithSlot.forEach((b) => {
-    if (b.sport) {
-      sportMap.set(b.sport.name, (sportMap.get(b.sport.name) || 0) + 1);
-    }
+  sportGroups.forEach((g) => {
+    const name = sportNameById.get(g.sportId);
+    if (name) sportMap.set(name, (sportMap.get(name) || 0) + g._count.sportId);
   });
   const sportDistribution = Array.from(sportMap.entries())
     .map(([sport, count]) => ({ sport, count }))
@@ -95,27 +139,34 @@ export async function getOwnerAnalytics(ownerId: number) {
 }
 
 export async function getAdminAnalytics() {
-  const [totalUsers, totalTurfs, totalBookings, payments, topTurfsRaw] = await Promise.all([
-    prisma.user.count(),
-    prisma.turf.count(),
-    prisma.booking.count({ where: { status: { not: 'CANCELLED' } } }),
-    prisma.payment.findMany({
-      where: { status: 'SUCCESS' },
-      select: { amount: true, createdAt: true },
-    }),
-    prisma.turf.findMany({
-      take: 5,
-      select: {
-        id: true,
-        name: true,
-        city: true,
-        _count: { select: { bookings: true } },
-      },
-      orderBy: { bookings: { _count: 'desc' } },
-    }),
-  ]);
+  const sixMonthsAgo = new Date();
+  sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
+  sixMonthsAgo.setDate(1);
+  sixMonthsAgo.setHours(0, 0, 0, 0);
 
-  const totalRevenue = payments.reduce((sum, p) => sum + Number(p.amount), 0);
+  const [totalUsers, totalTurfs, totalBookings, revenueAggregate, payments, topTurfsRaw] =
+    await Promise.all([
+      prisma.user.count(),
+      prisma.turf.count(),
+      prisma.booking.count({ where: { status: { not: 'CANCELLED' } } }),
+      prisma.payment.aggregate({ where: { status: 'SUCCESS' }, _sum: { amount: true } }),
+      prisma.payment.findMany({
+        where: { status: 'SUCCESS', createdAt: { gte: sixMonthsAgo } },
+        select: { amount: true, createdAt: true },
+      }),
+      prisma.turf.findMany({
+        take: 5,
+        select: {
+          id: true,
+          name: true,
+          city: true,
+          _count: { select: { bookings: true } },
+        },
+        orderBy: { bookings: { _count: 'desc' } },
+      }),
+    ]);
+
+  const totalRevenue = Number(revenueAggregate._sum.amount ?? 0);
 
   // Monthly Revenue breakdown (Last 6 months)
   const monthlyMap = new Map<string, number>();

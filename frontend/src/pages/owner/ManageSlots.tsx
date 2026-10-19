@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   getTurfSlots,
@@ -29,7 +29,7 @@ export default function ManageSlots() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  async function loadData() {
+  const loadData = useCallback(async () => {
     try {
       const [turfData, slotsData] = await Promise.all([
         getTurfById(turfId),
@@ -42,11 +42,11 @@ export default function ManageSlots() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [turfId]);
 
   useEffect(() => {
     loadData();
-  }, [turfId]);
+  }, [loadData]);
 
   async function handleAddSlot(e: FormEvent) {
     e.preventDefault();
