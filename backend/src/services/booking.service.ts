@@ -151,10 +151,12 @@ export async function cancelBooking(bookingId: number, userId: number, role: str
   // either (a) only admins should be able to cancel paid bookings, or (b) a refund
   // flow must be triggered before setting the booking to CANCELLED.
 
-  const updatedBooking = await prisma.booking.update({
-    where: { id: bookingId },
+  const cancelled = await prisma.booking.updateMany({
+    where: { id: bookingId, status: booking.status },
     data: { status: 'CANCELLED', activeKey: null },
   });
+  if (cancelled.count !== 1) throw new ApiError(409, 'Booking status has changed. Please refresh and try again.');
+  const updatedBooking = await prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
 
   // Notify user & owner without blocking the response.
   notify(

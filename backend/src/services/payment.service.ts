@@ -10,38 +10,23 @@ const razorpay = new RazorpayMockProvider();
 
 export async function createRazorpayOrder(bookingId: number, userId: number) {
   await expirePendingBookings({ id: bookingId });
-  const booking = await prisma.booking.findUnique({
-    where: { id: bookingId },
-    include: { payment: true, turf: true },
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM bookings WHERE id = ${bookingId} FOR UPDATE`;
+    const booking = await tx.booking.findUnique({ where: { id: bookingId }, include: { payment: true } });
+    if (!booking) throw new ApiError(404, 'Booking not found');
+    if (booking.userId !== userId) throw new ApiError(403, 'Forbidden');
+    if (booking.status !== 'PENDING' || booking.createdAt <= pendingHoldCutoff()) {
+      throw new ApiError(409, 'Booking hold has expired or is no longer pending');
+    }
+    if (booking.payment?.status === 'SUCCESS') throw new ApiError(409, 'This booking has already been paid for');
+    const order = razorpay.createOrder(Number(booking.totalPrice), bookingId);
+    await tx.payment.upsert({
+      where: { bookingId },
+      create: { bookingId, amount: booking.totalPrice, method: 'ONLINE_GATEWAY', status: 'PENDING', transactionRef: order.orderId },
+      update: { status: 'PENDING', transactionRef: order.orderId },
+    });
+    return order;
   });
-
-  if (!booking) throw new ApiError(404, 'Booking not found');
-  if (booking.userId !== userId) throw new ApiError(403, 'Forbidden');
-  if (booking.status === 'CANCELLED') throw new ApiError(400, 'Cannot pay for a cancelled booking');
-  if (booking.status === 'COMPLETED') throw new ApiError(400, 'Cannot pay for a completed booking');
-  if (booking.payment && booking.payment.status === 'SUCCESS') {
-    throw new ApiError(400, 'This booking has already been paid for');
-  }
-
-  const order = razorpay.createOrder(Number(booking.totalPrice), bookingId);
-
-  // Persist a PENDING payment record so we can match it on verify
-  await prisma.payment.upsert({
-    where: { bookingId },
-    create: {
-      bookingId,
-      amount: booking.totalPrice,
-      method: 'ONLINE_GATEWAY',
-      status: 'PENDING',
-      transactionRef: order.orderId,
-    },
-    update: {
-      status: 'PENDING',
-      transactionRef: order.orderId,
-    },
-  });
-
-  return order;
 }
 
 // ─── Phase 2: Verify Payment ──────────────────────────────────────────────────
@@ -72,8 +57,8 @@ export async function verifyRazorpayPayment(
 
   if (!isValid) {
     // Mark payment as failed but keep the order ref so the user can retry.
-    await prisma.payment.update({
-      where: { bookingId },
+    await prisma.payment.updateMany({
+      where: { bookingId, transactionRef: razorpay_order_id, status: 'PENDING' },
       data: { status: 'FAILED' },
     });
     throw new ApiError(400, 'Payment signature verification failed. Please try again.');
@@ -86,10 +71,12 @@ export async function verifyRazorpayPayment(
       data: { status: 'CONFIRMED' },
     });
     if (confirmed.count !== 1) throw new ApiError(409, 'Booking hold has expired or is no longer pending');
-    return tx.payment.update({
-      where: { bookingId },
+    const updated = await tx.payment.updateMany({
+      where: { bookingId, transactionRef: razorpay_order_id, status: { in: ['PENDING', 'FAILED'] } },
       data: { status: 'SUCCESS', transactionRef: razorpay_payment_id },
     });
+    if (updated.count !== 1) throw new ApiError(409, 'Payment order has changed. Please retry.');
+    return tx.payment.findUniqueOrThrow({ where: { bookingId } });
   });
 
   // Notify user and turf owner
@@ -127,6 +114,12 @@ export async function payForBooking(bookingId: number, userId: number) {
   const result = await razorpay.charge(Number(booking.totalPrice), { bookingId });
 
   const payment = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM bookings WHERE id = ${bookingId} FOR UPDATE`;
+    const current = await tx.booking.findUnique({ where: { id: bookingId }, include: { payment: true } });
+    if (!current || current.status !== 'PENDING' || current.createdAt <= pendingHoldCutoff() ||
+      (current.payment && current.payment.status !== 'FAILED')) {
+      throw new ApiError(409, 'Booking hold has expired or payment has changed');
+    }
     if (result.status === 'SUCCESS') {
       const confirmed = await tx.booking.updateMany({
         where: { id: bookingId, status: 'PENDING', createdAt: { gt: pendingHoldCutoff() } },

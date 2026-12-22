@@ -36,8 +36,8 @@ export const getTurfsQuerySchema = z.object({
     maxPrice: z.coerce.number().optional(),
     minRating: z.coerce.number().min(0).max(5).optional(),
     sortBy: z.enum(['price_asc', 'price_desc', 'rating', 'popularity']).optional(),
-    page: z.coerce.number().min(1).optional().default(1),
-    limit: z.coerce.number().min(1).max(50).optional().default(12),
+    page: z.coerce.number().int().min(1).max(1_000_000).optional().default(1),
+    limit: z.coerce.number().int().min(1).max(50).optional().default(12),
   }),
 });
 
