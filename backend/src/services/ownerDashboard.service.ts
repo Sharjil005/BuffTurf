@@ -1,6 +1,6 @@
 import { prisma } from '../config/db';
 import { ApiError } from '../utils/ApiError';
-import { createNotification } from './notification.service';
+import { notify } from './notification.service';
 
 export async function getDashboardStats(ownerId: number) {
   const turfs = await prisma.turf.findMany({ where: { ownerId }, select: { id: true } });
@@ -15,7 +15,7 @@ export async function getDashboardStats(ownerId: number) {
   const todayEnd = new Date(todayStart);
   todayEnd.setUTCDate(todayEnd.getUTCDate() + 1);
 
-  const [totalBookings, todayBookings, payments, sportGroups, recentBookings] = await Promise.all([
+  const [totalBookings, todayBookings, revenue, sportGroups, recentBookings] = await Promise.all([
     prisma.booking.count({ where: { turfId: { in: turfIds }, status: { not: 'CANCELLED' } } }),
     prisma.booking.count({
       where: {
@@ -24,9 +24,9 @@ export async function getDashboardStats(ownerId: number) {
         bookingDate: { gte: todayStart, lt: todayEnd },
       },
     }),
-    prisma.payment.findMany({
+    prisma.payment.aggregate({
       where: { booking: { turfId: { in: turfIds } }, status: 'SUCCESS' },
-      select: { amount: true },
+      _sum: { amount: true },
     }),
     prisma.booking.groupBy({
       by: ['sportId'],
@@ -35,19 +35,31 @@ export async function getDashboardStats(ownerId: number) {
     }),
     prisma.booking.findMany({
       where: { turfId: { in: turfIds } },
-      include: { turf: true, sport: true, user: { select: { name: true } } },
+      select: {
+        id: true,
+        bookingDate: true,
+        status: true,
+        totalPrice: true,
+        turf: { select: { name: true } },
+        sport: { select: { name: true } },
+        user: { select: { name: true } },
+      },
       orderBy: { createdAt: 'desc' },
       take: 5,
     }),
   ]);
 
-  const totalRevenue = payments.reduce((sum, p) => sum + Number(p.amount), 0);
+  const totalRevenue = Number(revenue._sum.amount ?? 0);
 
   const sportIds = sportGroups.map((g) => g.sportId);
-  const sports = await prisma.sport.findMany({ where: { id: { in: sportIds } } });
+  const sports = await prisma.sport.findMany({
+    where: { id: { in: sportIds } },
+    select: { id: true, name: true },
+  });
+  const sportNames = new Map(sports.map((s) => [s.id, s.name]));
   const popularSports = sportGroups
     .map((g) => ({
-      sport: sports.find((s) => s.id === g.sportId)?.name ?? 'Unknown',
+      sport: sportNames.get(g.sportId) ?? 'Unknown',
       count: g._count.sportId,
     }))
     .sort((a, b) => b.count - a.count);
@@ -56,17 +68,18 @@ export async function getDashboardStats(ownerId: number) {
 }
 
 export async function getOwnerBookings(ownerId: number) {
-  const turfs = await prisma.turf.findMany({ where: { ownerId }, select: { id: true } });
-  const turfIds = turfs.map((t) => t.id);
-
   return prisma.booking.findMany({
-    where: { turfId: { in: turfIds } },
-    include: {
-      turf: true,
-      timeSlot: true,
-      sport: true,
+    where: { turf: { ownerId } },
+    select: {
+      id: true,
+      bookingDate: true,
+      status: true,
+      totalPrice: true,
+      turf: { select: { id: true, name: true } },
+      timeSlot: { select: { startTime: true, endTime: true } },
+      sport: { select: { name: true } },
       user: { select: { id: true, name: true, email: true } },
-      payment: true,
+      payment: { select: { status: true } },
     },
     orderBy: { bookingDate: 'desc' },
   });
@@ -84,7 +97,7 @@ export async function markBookingCompleted(bookingId: number, ownerId: number) {
 
   const updatedBooking = await prisma.booking.update({ where: { id: bookingId }, data: { status: 'COMPLETED' } });
 
-  await createNotification(
+  notify(
     booking.userId,
     'BOOKING_COMPLETED',
     `Your session at ${booking.turf.name} is completed! Please leave a review.`

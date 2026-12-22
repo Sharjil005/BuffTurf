@@ -7,16 +7,17 @@ import MainLayout from './layouts/MainLayout';
 import OwnerLayout from './layouts/OwnerLayout';
 import AdminLayout from './layouts/AdminLayout';
 import ProtectedRoute from './components/auth/ProtectedRoute';
-import Home from './pages/Home';
-import Login from './pages/auth/Login';
-import Register from './pages/auth/Register';
-import Discovery from './pages/Discovery';
-import TurfDetail from './pages/TurfDetail';
-import MyBookings from './pages/MyBookings';
-import NotFound from './pages/NotFound';
-import Profile from './pages/Profile';
-import Favorites from './pages/Favorites';
-import Support from './pages/Support';
+
+const Home = lazy(() => import('./pages/Home'));
+const Login = lazy(() => import('./pages/auth/Login'));
+const Register = lazy(() => import('./pages/auth/Register'));
+const Discovery = lazy(() => import('./pages/Discovery'));
+const TurfDetail = lazy(() => import('./pages/TurfDetail'));
+const MyBookings = lazy(() => import('./pages/MyBookings'));
+const NotFound = lazy(() => import('./pages/NotFound'));
+const Profile = lazy(() => import('./pages/Profile'));
+const Favorites = lazy(() => import('./pages/Favorites'));
+const Support = lazy(() => import('./pages/Support'));
 
 const OwnerOverview = lazy(() => import('./pages/owner/OwnerOverview'));
 const OwnerDashboard = lazy(() => import('./pages/owner/OwnerDashboard'));
@@ -35,8 +36,9 @@ const AdminComplaints = lazy(() => import('./pages/admin/AdminComplaints'));
 
 function LoadingFallback() {
   return (
-    <div className="flex min-h-screen items-center justify-center text-ink-900/50">
-      Loading...
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#090D0B]">
+      <div className="h-10 w-10 animate-spin rounded-full border-4 border-emerald-500 border-t-transparent" />
+      <p className="font-mono text-xs text-emerald-400 tracking-widest uppercase">Loading...</p>
     </div>
   );
 }

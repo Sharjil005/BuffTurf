@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   getTurfSlots,
@@ -28,8 +28,9 @@ export default function ManageSlots() {
   const [price, setPrice] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [slotActionError, setSlotActionError] = useState<string | null>(null);
 
-  async function loadData() {
+  const loadData = useCallback(async () => {
     try {
       const [turfData, slotsData] = await Promise.all([
         getTurfById(turfId),
@@ -42,11 +43,11 @@ export default function ManageSlots() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [turfId]);
 
   useEffect(() => {
     loadData();
-  }, [turfId]);
+  }, [loadData]);
 
   async function handleAddSlot(e: FormEvent) {
     e.preventDefault();
@@ -64,14 +65,24 @@ export default function ManageSlots() {
   }
 
   async function handleToggleActive(slot: TimeSlot) {
-    await updateTimeSlot(turfId, slot.id, { isActive: !slot.isActive });
-    loadData();
+    setSlotActionError(null);
+    try {
+      await updateTimeSlot(turfId, slot.id, { isActive: !slot.isActive });
+      await loadData();
+    } catch (err: any) {
+      setSlotActionError(err.response?.data?.message ?? 'Failed to update slot');
+    }
   }
 
   async function handleDelete(slotId: number) {
     if (!confirm('Delete this slot?')) return;
-    await deleteTimeSlot(turfId, slotId);
-    loadData();
+    setSlotActionError(null);
+    try {
+      await deleteTimeSlot(turfId, slotId);
+      await loadData();
+    } catch (err: any) {
+      setSlotActionError(err.response?.data?.message ?? 'Failed to delete slot');
+    }
   }
 
   if (loading) return <p className="px-4 py-10 text-ink-900/60">Loading...</p>;
@@ -139,6 +150,7 @@ export default function ManageSlots() {
       {formError && <p className="mt-2 text-sm text-red-500">{formError}</p>}
 
       <div className="mt-10 space-y-6">
+        {slotActionError && <p role="alert" className="text-sm text-red-500">{slotActionError}</p>}
         {days.map((day, dayIndex) => {
           const daySlots = slots.filter((s) => s.dayOfWeek === dayIndex);
           if (daySlots.length === 0) return null;

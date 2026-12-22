@@ -6,14 +6,17 @@ import { ApiError } from '../utils/ApiError';
 import * as userService from '../services/user.service';
 
 const COOKIE_NAME = 'token';
+const COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+const cookieOptions = {
+  httpOnly: true,
+  secure: env.NODE_ENV === 'production',
+  sameSite: 'lax' as const,
+  path: '/',
+};
 
 function setAuthCookie(res: Response, token: string) {
-  res.cookie(COOKIE_NAME, token, {
-    httpOnly: true,
-    secure: env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-  });
+  res.cookie(COOKIE_NAME, token, { ...cookieOptions, maxAge: COOKIE_MAX_AGE });
 }
 
 function sanitizeUser(user: {
@@ -25,6 +28,14 @@ function sanitizeUser(user: {
 }) {
   return { id: user.id, name: user.name, email: user.email, role: user.role, phone: user.phone };
 }
+
+const publicUserSelect = {
+  id: true,
+  name: true,
+  email: true,
+  role: true,
+  phone: true,
+} as const;
 
 export async function register(req: Request, res: Response) {
   const { user, token } = await registerUser(req.body);
@@ -39,12 +50,15 @@ export async function login(req: Request, res: Response) {
 }
 
 export function logout(req: Request, res: Response) {
-  res.clearCookie(COOKIE_NAME);
+  res.clearCookie(COOKIE_NAME, cookieOptions);
   res.json({ success: true, message: 'Logged out' });
 }
 
 export async function me(req: Request, res: Response) {
-  const user = await prisma.user.findUnique({ where: { id: req.user!.userId } });
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.userId },
+    select: publicUserSelect,
+  });
   if (!user) throw new ApiError(404, 'User not found');
   res.json({ success: true, user: sanitizeUser(user) });
 }

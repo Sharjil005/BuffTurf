@@ -1,7 +1,7 @@
 import { prisma } from '../config/db';
 import { ApiError } from '../utils/ApiError';
 import type { CreateComplaintInput } from '../validators/complaint.validator';
-import { createNotification } from './notification.service';
+import { notify } from './notification.service';
 
 export async function createComplaint(userId: number, input: CreateComplaintInput) {
   if (input.turfId) {
@@ -44,16 +44,8 @@ export async function getAllComplaints() {
 }
 
 export async function getOwnerComplaints(ownerId: number) {
-  const turfs = await prisma.turf.findMany({
-    where: { ownerId },
-    select: { id: true },
-  });
-  const turfIds = turfs.map((t) => t.id);
-
-  if (turfIds.length === 0) return [];
-
   return prisma.complaint.findMany({
-    where: { turfId: { in: turfIds } },
+    where: { turf: { ownerId } },
     include: {
       user: { select: { id: true, name: true, email: true } },
       turf: { select: { id: true, name: true } },
@@ -70,7 +62,7 @@ export async function updateComplaintStatus(
 ) {
   const complaint = await prisma.complaint.findUnique({
     where: { id: complaintId },
-    include: { turf: true },
+    include: { turf: { select: { ownerId: true } } },
   });
 
   if (!complaint) throw new ApiError(404, 'Complaint not found');
@@ -91,7 +83,7 @@ export async function updateComplaintStatus(
   });
 
   // Notify complaint creator of status update
-  await createNotification(
+  notify(
     complaint.userId,
     'COMPLAINT_UPDATED',
     `Your support request regarding "${complaint.subject}" status is now ${status.replace('_', ' ')}.`

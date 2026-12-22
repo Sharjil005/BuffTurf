@@ -1,21 +1,27 @@
 import { prisma } from '../config/db';
 import { ApiError } from '../utils/ApiError';
 import type { CreateBookingInput } from '../validators/booking.validator';
-import { createNotification } from './notification.service';
+import { notify } from './notification.service';
+import { expirePendingBookings } from './bookingExpiration.service';
+import { lockTimeSlot } from './timeSlotLock';
+import { hasSlotStarted } from '../utils/bookingClock';
 
 export async function createBooking(userId: number, input: CreateBookingInput) {
   const { turfId, timeSlotId, sportId, bookingDate } = input;
 
-  const slot = await prisma.timeSlot.findUnique({ where: { id: timeSlotId } });
-  if (!slot || slot.turfId !== turfId) {
-    throw new ApiError(404, 'Time slot not found for this turf');
-  }
-  if (!slot.isActive) {
-    throw new ApiError(400, 'This slot is not currently available');
-  }
+  // Fetch turf and sport information together.
+  const [turf, turfSport] = await Promise.all([
+    prisma.turf.findUnique({
+      where: { id: turfId },
+      select: { id: true, ownerId: true, name: true, status: true },
+    }),
+    prisma.turfSport.findUnique({
+      where: { turfId_sportId: { turfId, sportId } },
+      select: { sportId: true },
+    }),
+  ]);
 
   // B2: Ensure only APPROVED turfs can be booked
-  const turf = await prisma.turf.findUnique({ where: { id: turfId } });
   if (!turf) {
     throw new ApiError(404, 'Turf not found');
   }
@@ -23,9 +29,8 @@ export async function createBooking(userId: number, input: CreateBookingInput) {
     throw new ApiError(400, 'This turf is not currently accepting bookings');
   }
 
-  const sport = await prisma.sport.findUnique({ where: { id: sportId } });
-  if (!sport) {
-    throw new ApiError(404, 'Sport not found');
+  if (!turfSport) {
+    throw new ApiError(400, 'This sport is not supported by the selected turf');
   }
 
   const dateObj = new Date(`${bookingDate}T00:00:00Z`);
@@ -33,49 +38,48 @@ export async function createBooking(userId: number, input: CreateBookingInput) {
     throw new ApiError(400, 'Invalid booking date');
   }
 
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-  if (dateObj < today) {
-    throw new ApiError(400, 'Cannot book a date in the past');
-  }
-
-  if (dateObj.getUTCDay() !== slot.dayOfWeek) {
-    throw new ApiError(400, "Selected date does not fall on this slot's day of the week");
-  }
-
-  // L2 — KNOWN LIMITATION (design decision, not a bug):
-  // PENDING bookings (not yet paid) hold the slot via activeKey. If a user abandons
-  // payment, the slot remains locked until the booking is explicitly cancelled.
-  // No TTL / auto-expire mechanism exists. In production, implement a background
-  // job that expires PENDING bookings after e.g. 15 minutes.
+  // Release expired holds immediately, even between worker runs.
+  await expirePendingBookings({ timeSlotId });
 
   const activeKey = `${timeSlotId}#${bookingDate}`;
 
   try {
-    const booking = await prisma.booking.create({
-      data: {
-        userId,
-        turfId,
-        timeSlotId,
-        sportId,
-        bookingDate: dateObj,
-        totalPrice: slot.price,
-        status: 'PENDING',
-        activeKey,
-      },
-      include: { turf: true, timeSlot: true, sport: true },
+    const booking = await prisma.$transaction(async (tx) => {
+      await lockTimeSlot(tx, timeSlotId);
+      const slot = await tx.timeSlot.findUnique({ where: { id: timeSlotId } });
+      if (!slot || slot.turfId !== turfId) throw new ApiError(404, 'Time slot not found for this turf');
+      if (!slot.isActive) throw new ApiError(400, 'This slot is not currently available');
+      if (dateObj.getUTCDay() !== slot.dayOfWeek) {
+        throw new ApiError(400, "Selected date does not fall on this slot's day of the week");
+      }
+      if (hasSlotStarted(bookingDate, slot.startTime)) {
+        throw new ApiError(400, 'This session has already started');
+      }
+      return tx.booking.create({
+        data: {
+          userId,
+          turfId,
+          timeSlotId,
+          sportId,
+          bookingDate: dateObj,
+          totalPrice: slot.price,
+          status: 'PENDING',
+          activeKey,
+        },
+        include: {
+          turf: { select: { id: true, name: true, city: true, address: true } },
+          timeSlot: { select: { id: true, startTime: true, endTime: true, price: true } },
+          sport: { select: { id: true, name: true } },
+        },
+      });
     });
 
-    // Notify user & turf owner
-    await createNotification(
-      userId,
+    // Notify user & turf owner without blocking the response.
+    notify(userId, 'BOOKING_CREATED', `Booking request submitted for ${turf.name} on ${bookingDate}.`);
+    notify(
+      turf.ownerId,
       'BOOKING_CREATED',
-      `Booking request submitted for ${booking.turf.name} on ${bookingDate}.`
-    );
-    await createNotification(
-      booking.turf.ownerId,
-      'BOOKING_CREATED',
-      `New booking request received for ${booking.turf.name} on ${bookingDate}.`
+      `New booking request received for ${turf.name} on ${bookingDate}.`
     );
 
     return booking;
@@ -90,7 +94,20 @@ export async function createBooking(userId: number, input: CreateBookingInput) {
 export async function getMyBookings(userId: number) {
   return prisma.booking.findMany({
     where: { userId },
-    include: { turf: true, timeSlot: true, sport: true, payment: true },
+    select: {
+      id: true,
+      turfId: true,
+      timeSlotId: true,
+      sportId: true,
+      bookingDate: true,
+      status: true,
+      totalPrice: true,
+      createdAt: true,
+      turf: { select: { id: true, name: true, city: true, address: true } },
+      timeSlot: { select: { id: true, startTime: true, endTime: true, price: true } },
+      sport: { select: { id: true, name: true } },
+      payment: { select: { id: true, status: true, transactionRef: true } },
+    },
     orderBy: { bookingDate: 'desc' },
   });
 }
@@ -98,7 +115,12 @@ export async function getMyBookings(userId: number) {
 export async function getBookingById(bookingId: number, userId: number, role: string) {
   const booking = await prisma.booking.findUnique({
     where: { id: bookingId },
-    include: { turf: true, timeSlot: true, sport: true, payment: true },
+    include: {
+      turf: { select: { id: true, name: true, city: true, address: true, images: true } },
+      timeSlot: { select: { id: true, startTime: true, endTime: true, price: true } },
+      sport: { select: { id: true, name: true } },
+      payment: { select: { id: true, status: true, method: true, transactionRef: true, createdAt: true } },
+    },
   });
   if (!booking) throw new ApiError(404, 'Booking not found');
   if (booking.userId !== userId && role !== 'ADMIN') {
@@ -110,7 +132,7 @@ export async function getBookingById(bookingId: number, userId: number, role: st
 export async function cancelBooking(bookingId: number, userId: number, role: string) {
   const booking = await prisma.booking.findUnique({
     where: { id: bookingId },
-    include: { turf: true },
+    include: { turf: { select: { ownerId: true, name: true } } },
   });
   if (!booking) throw new ApiError(404, 'Booking not found');
   if (booking.userId !== userId && role !== 'ADMIN') {
@@ -134,13 +156,13 @@ export async function cancelBooking(bookingId: number, userId: number, role: str
     data: { status: 'CANCELLED', activeKey: null },
   });
 
-  // Notify user & owner
-  await createNotification(
+  // Notify user & owner without blocking the response.
+  notify(
     booking.userId,
     'BOOKING_CANCELLED',
     `Booking #${bookingId} for ${booking.turf.name} has been cancelled.`
   );
-  await createNotification(
+  notify(
     booking.turf.ownerId,
     'BOOKING_CANCELLED',
     `Booking #${bookingId} for ${booking.turf.name} was cancelled.`

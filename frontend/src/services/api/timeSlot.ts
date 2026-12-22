@@ -45,6 +45,7 @@ export async function deleteTimeSlot(turfId: number, slotId: number): Promise<vo
 
 export interface SlotAvailability extends TimeSlot {
   isBooked: boolean;
+  hasStarted: boolean;
 }
 
 export async function getAvailability(turfId: number, date: string): Promise<SlotAvailability[]> {

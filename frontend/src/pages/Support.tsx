@@ -31,8 +31,8 @@ export default function Support() {
       ]);
       setComplaints(complaintData);
       setTurfs(turfRes.turfs);
-    } catch (err: any) {
-      // ignore
+    } catch {
+      // Non-fatal: the form still works without the optional turf list.
     } finally {
       setLoading(false);
     }
