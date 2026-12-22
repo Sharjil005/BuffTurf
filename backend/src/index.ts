@@ -6,6 +6,7 @@ import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import { env } from './config/env';
 import { prisma } from './config/db';
+import { startBookingExpirationWorker } from './services/bookingExpiration.service';
 import routes from './routes';
 import healthRoutes from './routes/health.routes';
 import { notFound } from './middleware/notFound';
@@ -62,8 +63,10 @@ app.use(errorHandler);
 const server = app.listen(env.PORT, () => {
   console.log(`🚀 Server running on http://localhost:${env.PORT}`);
 });
+const stopBookingExpirationWorker = startBookingExpirationWorker();
 
 async function shutdown(signal: string) {
+  stopBookingExpirationWorker();
   console.log(`\n${signal} received — shutting down gracefully...`);
   server.close(async () => {
     await prisma.$disconnect();

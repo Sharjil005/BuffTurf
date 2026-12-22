@@ -2,18 +2,22 @@ import { prisma } from '../config/db';
 import { ApiError } from '../utils/ApiError';
 import type { CreateBookingInput } from '../validators/booking.validator';
 import { notify } from './notification.service';
+import { expirePendingBookings } from './bookingExpiration.service';
 
 export async function createBooking(userId: number, input: CreateBookingInput) {
   const { turfId, timeSlotId, sportId, bookingDate } = input;
 
   // One round-trip for all validation inputs instead of three sequential lookups.
-  const [slot, turf, sport] = await Promise.all([
+  const [slot, turf, turfSport] = await Promise.all([
     prisma.timeSlot.findUnique({ where: { id: timeSlotId } }),
     prisma.turf.findUnique({
       where: { id: turfId },
       select: { id: true, ownerId: true, name: true, status: true },
     }),
-    prisma.sport.findUnique({ where: { id: sportId }, select: { id: true } }),
+    prisma.turfSport.findUnique({
+      where: { turfId_sportId: { turfId, sportId } },
+      select: { sportId: true },
+    }),
   ]);
 
   if (!slot || slot.turfId !== turfId) {
@@ -31,8 +35,8 @@ export async function createBooking(userId: number, input: CreateBookingInput) {
     throw new ApiError(400, 'This turf is not currently accepting bookings');
   }
 
-  if (!sport) {
-    throw new ApiError(404, 'Sport not found');
+  if (!turfSport) {
+    throw new ApiError(400, 'This sport is not supported by the selected turf');
   }
 
   const dateObj = new Date(`${bookingDate}T00:00:00Z`);
@@ -50,11 +54,8 @@ export async function createBooking(userId: number, input: CreateBookingInput) {
     throw new ApiError(400, "Selected date does not fall on this slot's day of the week");
   }
 
-  // L2 — KNOWN LIMITATION (design decision, not a bug):
-  // PENDING bookings (not yet paid) hold the slot via activeKey. If a user abandons
-  // payment, the slot remains locked until the booking is explicitly cancelled.
-  // No TTL / auto-expire mechanism exists. In production, implement a background
-  // job that expires PENDING bookings after e.g. 15 minutes.
+  // Release expired holds immediately, even between worker runs.
+  await expirePendingBookings({ timeSlotId });
 
   const activeKey = `${timeSlotId}#${bookingDate}`;
 

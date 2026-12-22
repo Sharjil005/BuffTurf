@@ -1,6 +1,7 @@
 import { prisma } from '../config/db';
 import { ApiError } from '../utils/ApiError';
 import { assertOwnership } from './turf.service';
+import { expirePendingBookings } from './bookingExpiration.service';
 import type { CreateTimeSlotInput, UpdateTimeSlotInput } from '../validators/timeSlot.validator';
 
 export async function createTimeSlot(
@@ -105,6 +106,8 @@ export async function getAvailability(turfId: number, dateStr: string) {
     throw new ApiError(400, 'Invalid date');
   }
   const dayOfWeek = dateObj.getUTCDay();
+
+  await expirePendingBookings({ turfId });
 
   // Single query: fetch the day's slots with only the bookings that hold a slot
   // (activeKey is null for cancelled bookings) instead of a second round-trip.
