@@ -33,6 +33,7 @@ export interface PlatformStats {
   totalUsers: number;
   totalTurfs: number;
   totalBookings: number;
+  pendingBookings: number;
   pendingTurfs: number;
   totalRevenue: number;
 }

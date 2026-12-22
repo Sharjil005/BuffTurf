@@ -3,10 +3,11 @@ import { ApiError } from '../utils/ApiError';
 import { notify } from './notification.service';
 
 export async function getPlatformStats() {
-  const [totalUsers, totalTurfs, totalBookings, pendingTurfs, totalRevenue] = await Promise.all([
+  const [totalUsers, totalTurfs, totalBookings, pendingBookings, pendingTurfs, totalRevenue] = await Promise.all([
     prisma.user.count(),
     prisma.turf.count(),
-    prisma.booking.count({ where: { status: { not: 'CANCELLED' } } }),
+    prisma.booking.count({ where: { status: { in: ['CONFIRMED', 'COMPLETED'] } } }),
+    prisma.booking.count({ where: { status: 'PENDING' } }),
     prisma.turf.count({ where: { status: 'PENDING' } }),
     prisma.payment.aggregate({ where: { status: 'SUCCESS' }, _sum: { amount: true } }),
   ]);
@@ -15,6 +16,7 @@ export async function getPlatformStats() {
     totalUsers,
     totalTurfs,
     totalBookings,
+    pendingBookings,
     pendingTurfs,
     totalRevenue: Number(totalRevenue._sum.amount ?? 0),
   };

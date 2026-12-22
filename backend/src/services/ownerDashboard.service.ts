@@ -1,28 +1,26 @@
 import { prisma } from '../config/db';
 import { ApiError } from '../utils/ApiError';
 import { notify } from './notification.service';
-import { hasSlotEnded } from '../utils/bookingClock';
+import { getBookingClock, hasSlotEnded } from '../utils/bookingClock';
 
 export async function getDashboardStats(ownerId: number) {
   const turfs = await prisma.turf.findMany({ where: { ownerId }, select: { id: true } });
   const turfIds = turfs.map((t) => t.id);
 
   if (turfIds.length === 0) {
-    return { totalBookings: 0, todayBookings: 0, totalRevenue: 0, popularSports: [], recentBookings: [] };
+    return { totalBookings: 0, pendingBookings: 0, todayBookings: 0, totalRevenue: 0, popularSports: [], recentBookings: [] };
   }
 
-  const todayStart = new Date();
-  todayStart.setUTCHours(0, 0, 0, 0);
-  const todayEnd = new Date(todayStart);
-  todayEnd.setUTCDate(todayEnd.getUTCDate() + 1);
+  const today = new Date(`${getBookingClock().date}T00:00:00Z`);
 
-  const [totalBookings, todayBookings, revenue, sportGroups, recentBookings] = await Promise.all([
-    prisma.booking.count({ where: { turfId: { in: turfIds }, status: { not: 'CANCELLED' } } }),
+  const [totalBookings, pendingBookings, todayBookings, revenue, sportGroups, recentBookings] = await Promise.all([
+    prisma.booking.count({ where: { turfId: { in: turfIds }, status: { in: ['CONFIRMED', 'COMPLETED'] } } }),
+    prisma.booking.count({ where: { turfId: { in: turfIds }, status: 'PENDING' } }),
     prisma.booking.count({
       where: {
         turfId: { in: turfIds },
-        status: { not: 'CANCELLED' },
-        bookingDate: { gte: todayStart, lt: todayEnd },
+        status: { in: ['CONFIRMED', 'COMPLETED'] },
+        bookingDate: today,
       },
     }),
     prisma.payment.aggregate({
@@ -31,7 +29,7 @@ export async function getDashboardStats(ownerId: number) {
     }),
     prisma.booking.groupBy({
       by: ['sportId'],
-      where: { turfId: { in: turfIds }, status: { not: 'CANCELLED' } },
+      where: { turfId: { in: turfIds }, status: { in: ['CONFIRMED', 'COMPLETED'] } },
       _count: { sportId: true },
     }),
     prisma.booking.findMany({
@@ -65,7 +63,7 @@ export async function getDashboardStats(ownerId: number) {
     }))
     .sort((a, b) => b.count - a.count);
 
-  return { totalBookings, todayBookings, totalRevenue, popularSports, recentBookings };
+  return { totalBookings, pendingBookings, todayBookings, totalRevenue, popularSports, recentBookings };
 }
 
 export async function getOwnerBookings(ownerId: number) {

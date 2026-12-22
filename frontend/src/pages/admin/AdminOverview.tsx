@@ -50,7 +50,13 @@ export default function AdminOverview() {
         <Card className="p-6">
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Platform Bookings</p>
           <p className="mt-2 font-display text-4xl font-black text-emerald-400">{stats.totalBookings}</p>
-          <span className="mt-1 block text-[11px] text-emerald-500/80">Completed & active matches</span>
+          <span className="mt-1 block text-[11px] text-emerald-500/80">Confirmed and completed matches</span>
+        </Card>
+
+        <Card className="p-6">
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Pending Bookings</p>
+          <p className="mt-2 font-display text-4xl font-black text-amber-400">{stats.pendingBookings}</p>
+          <span className="mt-1 block text-[11px] text-slate-500">Awaiting confirmation</span>
         </Card>
 
         <Card className="p-6">

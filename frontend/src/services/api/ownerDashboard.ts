@@ -2,6 +2,7 @@ import { api } from './axios';
 
 export interface DashboardStats {
   totalBookings: number;
+  pendingBookings: number;
   todayBookings: number;
   totalRevenue: number;
   popularSports: { sport: string; count: number }[];

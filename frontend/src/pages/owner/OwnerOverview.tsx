@@ -32,7 +32,12 @@ export default function OwnerOverview() {
         <Card className="p-6">
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Total Bookings</p>
           <p className="mt-2 font-display text-4xl font-black text-white">{stats.totalBookings}</p>
-          <span className="mt-1 block text-[11px] text-slate-500">Lifetime volume</span>
+          <span className="mt-1 block text-[11px] text-slate-500">Confirmed and completed</span>
+        </Card>
+        <Card className="p-6">
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Pending Bookings</p>
+          <p className="mt-2 font-display text-4xl font-black text-white">{stats.pendingBookings}</p>
+          <span className="mt-1 block text-[11px] text-slate-500">Awaiting confirmation</span>
         </Card>
         <Card className="p-6">
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Today's Matches</p>

@@ -1,4 +1,5 @@
 import { prisma } from '../config/db';
+import { getBookingClock } from '../utils/bookingClock';
 
 export async function getOwnerAnalytics(ownerId: number) {
   const turfs = await prisma.turf.findMany({
@@ -19,8 +20,11 @@ export async function getOwnerAnalytics(ownerId: number) {
     };
   }
 
-  const thirtyDaysAgo = new Date();
-  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+  const today = new Date(`${getBookingClock().date}T00:00:00Z`);
+  const tomorrow = new Date(today);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  const thirtyDaysAgo = new Date(today);
+  thirtyDaysAgo.setUTCDate(thirtyDaysAgo.getUTCDate() - 29);
 
   const sixMonthsAgo = new Date();
   sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
@@ -29,20 +33,22 @@ export async function getOwnerAnalytics(ownerId: number) {
 
   const [
     totalBookings,
-    totalSlotsCount,
+    slotCountsByDay,
     recentBookingsCount,
     revenueAggregate,
     payments,
     slotGroups,
     sportGroups,
   ] = await Promise.all([
-    prisma.booking.count({ where: { turfId: { in: turfIds }, status: { not: 'CANCELLED' } } }),
-    prisma.timeSlot.count({ where: { turfId: { in: turfIds }, isActive: true } }),
+    prisma.booking.count({ where: { turfId: { in: turfIds }, status: { in: ['CONFIRMED', 'COMPLETED'] } } }),
+    prisma.timeSlot.groupBy({
+      by: ['dayOfWeek'], where: { turfId: { in: turfIds }, isActive: true }, _count: { id: true },
+    }),
     prisma.booking.count({
       where: {
         turfId: { in: turfIds },
-        status: { not: 'CANCELLED' },
-        bookingDate: { gte: thirtyDaysAgo },
+        status: { in: ['CONFIRMED', 'COMPLETED'] },
+        bookingDate: { gte: thirtyDaysAgo, lt: tomorrow },
       },
     }),
     prisma.payment.aggregate({
@@ -59,20 +65,23 @@ export async function getOwnerAnalytics(ownerId: number) {
     }),
     prisma.booking.groupBy({
       by: ['timeSlotId'],
-      where: { turfId: { in: turfIds }, status: { not: 'CANCELLED' } },
+      where: { turfId: { in: turfIds }, status: { in: ['CONFIRMED', 'COMPLETED'] } },
       _count: { timeSlotId: true },
     }),
     prisma.booking.groupBy({
       by: ['sportId'],
-      where: { turfId: { in: turfIds }, status: { not: 'CANCELLED' } },
+      where: { turfId: { in: turfIds }, status: { in: ['CONFIRMED', 'COMPLETED'] } },
       _count: { sportId: true },
     }),
   ]);
 
   const totalRevenue = Number(revenueAggregate._sum.amount ?? 0);
 
-  // Occupancy Rate: Bookings in past 30 days vs (Slots * 30)
-  const maxPossibleBookings = totalSlotsCount * 30;
+  // Count each weekly slot only on the days it occurs in the 30-day window.
+  let maxPossibleBookings = 0;
+  for (let day = new Date(thirtyDaysAgo); day < tomorrow; day.setUTCDate(day.getUTCDate() + 1)) {
+    maxPossibleBookings += slotCountsByDay.find((group) => group.dayOfWeek === day.getUTCDay())?._count.id ?? 0;
+  }
   const occupancyRate = maxPossibleBookings > 0 ? Math.round((recentBookingsCount / maxPossibleBookings) * 100) : 0;
 
   // Monthly Revenue breakdown (Last 6 months)
@@ -148,7 +157,7 @@ export async function getAdminAnalytics() {
     await Promise.all([
       prisma.user.count(),
       prisma.turf.count(),
-      prisma.booking.count({ where: { status: { not: 'CANCELLED' } } }),
+    prisma.booking.count({ where: { status: { in: ['CONFIRMED', 'COMPLETED'] } } }),
       prisma.payment.aggregate({ where: { status: 'SUCCESS' }, _sum: { amount: true } }),
       prisma.payment.findMany({
         where: { status: 'SUCCESS', createdAt: { gte: sixMonthsAgo } },
