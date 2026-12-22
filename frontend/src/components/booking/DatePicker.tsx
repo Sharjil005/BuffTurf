@@ -1,10 +1,12 @@
+import { bookingToday } from '../../utils/bookingDate';
+
 interface DatePickerProps {
   value: string;
   onChange: (date: string) => void;
 }
 
 export default function DatePicker({ value, onChange }: DatePickerProps) {
-  const today = new Date().toISOString().split('T')[0];
+  const today = bookingToday();
 
   return (
     <div>

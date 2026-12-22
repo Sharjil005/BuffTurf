@@ -3,6 +3,7 @@ import { ApiError } from '../utils/ApiError';
 import { assertOwnership } from './turf.service';
 import { expirePendingBookings } from './bookingExpiration.service';
 import { lockTimeSlot } from './timeSlotLock';
+import { hasSlotStarted } from '../utils/bookingClock';
 import type { CreateTimeSlotInput, UpdateTimeSlotInput } from '../validators/timeSlot.validator';
 
 export async function createTimeSlot(
@@ -124,8 +125,10 @@ export async function getAvailability(turfId: number, dateStr: string) {
     },
   });
 
+  const now = new Date();
   return slots.map(({ bookings, ...slot }) => ({
     ...slot,
     isBooked: bookings.length > 0,
+    hasStarted: hasSlotStarted(dateStr, slot.startTime, now),
   }));
 }

@@ -4,6 +4,7 @@ import type { CreateBookingInput } from '../validators/booking.validator';
 import { notify } from './notification.service';
 import { expirePendingBookings } from './bookingExpiration.service';
 import { lockTimeSlot } from './timeSlotLock';
+import { hasSlotStarted } from '../utils/bookingClock';
 
 export async function createBooking(userId: number, input: CreateBookingInput) {
   const { turfId, timeSlotId, sportId, bookingDate } = input;
@@ -37,12 +38,6 @@ export async function createBooking(userId: number, input: CreateBookingInput) {
     throw new ApiError(400, 'Invalid booking date');
   }
 
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-  if (dateObj < today) {
-    throw new ApiError(400, 'Cannot book a date in the past');
-  }
-
   // Release expired holds immediately, even between worker runs.
   await expirePendingBookings({ timeSlotId });
 
@@ -56,6 +51,9 @@ export async function createBooking(userId: number, input: CreateBookingInput) {
       if (!slot.isActive) throw new ApiError(400, 'This slot is not currently available');
       if (dateObj.getUTCDay() !== slot.dayOfWeek) {
         throw new ApiError(400, "Selected date does not fall on this slot's day of the week");
+      }
+      if (hasSlotStarted(bookingDate, slot.startTime)) {
+        throw new ApiError(400, 'This session has already started');
       }
       return tx.booking.create({
         data: {

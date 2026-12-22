@@ -12,6 +12,7 @@ import ReviewForm from '../components/review/ReviewForm';
 import ReviewList from '../components/review/ReviewList';
 import FavoriteButton from '../components/turf/FavoriteButton';
 import SlotGrid from '../components/turf/SlotGrid';
+import { bookingToday } from '../utils/bookingDate';
 
 export default function TurfDetail() {
   const { id } = useParams<{ id: string }>();
@@ -23,7 +24,7 @@ export default function TurfDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(() => bookingToday());
   const [availability, setAvailability] = useState<SlotAvailability[]>([]);
   const [loadingAvailability, setLoadingAvailability] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState<SlotAvailability | null>(null);
@@ -48,10 +49,15 @@ export default function TurfDetail() {
 
   useEffect(() => {
     if (!date) return;
+    let active = true;
     setLoadingAvailability(true);
-    getAvailability(turfId, date)
-      .then(setAvailability)
-      .finally(() => setLoadingAvailability(false));
+    const refresh = () => getAvailability(turfId, date)
+      .then((slots) => { if (active) setAvailability(slots); })
+      .catch(() => { if (active) setAvailability([]); })
+      .finally(() => { if (active) setLoadingAvailability(false); });
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 60_000);
+    return () => { active = false; window.clearInterval(timer); };
   }, [turfId, date]);
 
   useEffect(() => {
@@ -249,10 +255,10 @@ export default function TurfDetail() {
 
           {/* Date Picker Input */}
           <div className="flex items-center gap-3">
-            <span className="text-xs font-semibold uppercase text-slate-400">Match Date:</span>
+            <span className="text-xs font-semibold uppercase text-slate-400">Match Date (IST)</span>
             <input
               type="date"
-              min={new Date().toISOString().split('T')[0]}
+              min={bookingToday()}
               value={date}
               onChange={(e) => setDate(e.target.value)}
               className="rounded-xl border border-emerald-500/30 bg-[#121E18] px-4 py-2 text-xs font-mono font-bold text-white outline-none focus:border-emerald-400"
