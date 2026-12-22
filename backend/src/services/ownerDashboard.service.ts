@@ -1,6 +1,7 @@
 import { prisma } from '../config/db';
 import { ApiError } from '../utils/ApiError';
 import { notify } from './notification.service';
+import { hasSlotEnded } from '../utils/bookingClock';
 
 export async function getDashboardStats(ownerId: number) {
   const turfs = await prisma.turf.findMany({ where: { ownerId }, select: { id: true } });
@@ -68,7 +69,7 @@ export async function getDashboardStats(ownerId: number) {
 }
 
 export async function getOwnerBookings(ownerId: number) {
-  return prisma.booking.findMany({
+  const bookings = await prisma.booking.findMany({
     where: { turf: { ownerId } },
     select: {
       id: true,
@@ -83,10 +84,18 @@ export async function getOwnerBookings(ownerId: number) {
     },
     orderBy: { bookingDate: 'desc' },
   });
+  const now = new Date();
+  return bookings.map((booking) => ({
+    ...booking,
+    canComplete: booking.status === 'CONFIRMED' &&
+      hasSlotEnded(booking.bookingDate.toISOString().slice(0, 10), booking.timeSlot.endTime, now),
+  }));
 }
 
 export async function markBookingCompleted(bookingId: number, ownerId: number) {
-  const booking = await prisma.booking.findUnique({ where: { id: bookingId }, include: { turf: true } });
+  const booking = await prisma.booking.findUnique({
+    where: { id: bookingId }, include: { turf: true, timeSlot: true },
+  });
   if (!booking) throw new ApiError(404, 'Booking not found');
   if (booking.turf.ownerId !== ownerId) {
     throw new ApiError(403, 'You do not have permission to modify this booking');
@@ -95,7 +104,14 @@ export async function markBookingCompleted(bookingId: number, ownerId: number) {
     throw new ApiError(400, 'Only confirmed bookings can be marked as completed');
   }
 
-  const updatedBooking = await prisma.booking.update({ where: { id: bookingId }, data: { status: 'COMPLETED' } });
+  if (!hasSlotEnded(booking.bookingDate.toISOString().slice(0, 10), booking.timeSlot.endTime)) {
+    throw new ApiError(400, 'This session has not ended yet');
+  }
+
+  const updatedBooking = await prisma.booking.updateMany({
+    where: { id: bookingId, status: 'CONFIRMED' }, data: { status: 'COMPLETED' },
+  });
+  if (updatedBooking.count !== 1) throw new ApiError(409, 'Booking status has changed');
 
   notify(
     booking.userId,
@@ -103,5 +119,5 @@ export async function markBookingCompleted(bookingId: number, ownerId: number) {
     `Your session at ${booking.turf.name} is completed! Please leave a review.`
   );
 
-  return updatedBooking;
+  return prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
 }

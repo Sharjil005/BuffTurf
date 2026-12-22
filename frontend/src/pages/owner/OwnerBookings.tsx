@@ -16,6 +16,7 @@ const statusStyles: Record<OwnerBooking['status'], string> = {
 export default function OwnerBookings() {
   const [bookings, setBookings] = useState<OwnerBooking[] | null>(null);
   const [actioningId, setActioningId] = useState<number | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   function load() {
     getOwnerBookings().then(setBookings);
@@ -23,13 +24,18 @@ export default function OwnerBookings() {
 
   useEffect(() => {
     load();
+    const timer = window.setInterval(load, 60_000);
+    return () => window.clearInterval(timer);
   }, []);
 
   async function handleComplete(id: number) {
     setActioningId(id);
+    setActionError(null);
     try {
       await markBookingCompleted(id);
       load();
+    } catch (err: any) {
+      setActionError(err.response?.data?.message ?? 'Failed to complete booking');
     } finally {
       setActioningId(null);
     }
@@ -40,6 +46,7 @@ export default function OwnerBookings() {
   return (
     <div>
       <h1 className="font-display text-3xl uppercase text-ink-900">Bookings</h1>
+      {actionError && <p role="alert" className="mt-3 text-sm text-red-500">{actionError}</p>}
 
       {bookings.length === 0 ? (
         <p className="mt-4 text-ink-900/60">No bookings across your turfs yet.</p>
@@ -63,7 +70,7 @@ export default function OwnerBookings() {
                   {b.status}
                 </span>
               </div>
-              {b.status === 'CONFIRMED' && new Date(b.bookingDate) < new Date() && (
+              {b.canComplete && (
                 <button
                   onClick={() => handleComplete(b.id)}
                   disabled={actioningId === b.id}

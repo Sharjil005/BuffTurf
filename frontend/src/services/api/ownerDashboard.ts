@@ -18,6 +18,7 @@ export interface DashboardStats {
 
 export interface OwnerBooking {
   id: number;
+  canComplete: boolean;
   bookingDate: string;
   status: 'PENDING' | 'CONFIRMED' | 'CANCELLED' | 'COMPLETED';
   totalPrice: string;

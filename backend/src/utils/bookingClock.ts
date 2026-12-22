@@ -19,3 +19,8 @@ export function hasSlotStarted(date: string, startTime: string, now = new Date()
   const current = getBookingClock(now);
   return date < current.date || (date === current.date && startTime <= current.time);
 }
+
+export function hasSlotEnded(date: string, endTime: string, now = new Date()) {
+  const current = getBookingClock(now);
+  return date < current.date || (date === current.date && endTime <= current.time);
+}
