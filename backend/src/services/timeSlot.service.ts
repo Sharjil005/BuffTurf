@@ -2,6 +2,7 @@ import { prisma } from '../config/db';
 import { ApiError } from '../utils/ApiError';
 import { assertOwnership } from './turf.service';
 import { expirePendingBookings } from './bookingExpiration.service';
+import { lockTimeSlot } from './timeSlotLock';
 import type { CreateTimeSlotInput, UpdateTimeSlotInput } from '../validators/timeSlot.validator';
 
 export async function createTimeSlot(
@@ -50,37 +51,35 @@ export async function updateTimeSlot(
 ) {
   await assertOwnership(turfId, userId, role);
 
-  const slot = await prisma.timeSlot.findUnique({ where: { id: slotId } });
-  if (!slot || slot.turfId !== turfId) {
-    throw new ApiError(404, 'Time slot not found');
-  }
+  return prisma.$transaction(async (tx) => {
+    await lockTimeSlot(tx, slotId);
+    const slot = await tx.timeSlot.findUnique({ where: { id: slotId } });
+    if (!slot || slot.turfId !== turfId) throw new ApiError(404, 'Time slot not found');
 
-  const newStartTime = input.startTime ?? slot.startTime;
-  const newEndTime = input.endTime ?? slot.endTime;
+    const newStartTime = input.startTime ?? slot.startTime;
+    const newEndTime = input.endTime ?? slot.endTime;
+    if (newStartTime >= newEndTime) throw new ApiError(400, 'End time must be after start time');
 
-  if (newStartTime >= newEndTime) {
-    throw new ApiError(400, 'End time must be after start time');
-  }
+    const timeChanged = newStartTime !== slot.startTime || newEndTime !== slot.endTime;
+    if (timeChanged) {
+      const booking = await tx.booking.findFirst({ where: { timeSlotId: slotId }, select: { id: true } });
+      if (booking) {
+        throw new ApiError(409, 'This slot has booking history. Keep its times unchanged.');
+      }
 
-  if (input.startTime || input.endTime) {
-    const overlapping = await prisma.timeSlot.findFirst({
-      where: {
-        turfId,
-        dayOfWeek: slot.dayOfWeek,
-        id: { not: slotId },
-        startTime: { lt: newEndTime },
-        endTime: { gt: newStartTime },
-      },
-    });
-
-    if (overlapping) {
-      throw new ApiError(409, 'This time slot overlaps with an existing slot on that day');
+      const overlapping = await tx.timeSlot.findFirst({
+        where: {
+          turfId,
+          dayOfWeek: slot.dayOfWeek,
+          id: { not: slotId },
+          startTime: { lt: newEndTime },
+          endTime: { gt: newStartTime },
+        },
+      });
+      if (overlapping) throw new ApiError(409, 'This time slot overlaps with an existing slot on that day');
     }
-  }
 
-  return prisma.timeSlot.update({
-    where: { id: slotId },
-    data: input,
+    return tx.timeSlot.update({ where: { id: slotId }, data: input });
   });
 }
 
@@ -92,12 +91,14 @@ export async function deleteTimeSlot(
 ) {
   await assertOwnership(turfId, userId, role);
 
-  const slot = await prisma.timeSlot.findUnique({ where: { id: slotId } });
-  if (!slot || slot.turfId !== turfId) {
-    throw new ApiError(404, 'Time slot not found');
-  }
-
-  await prisma.timeSlot.delete({ where: { id: slotId } });
+  await prisma.$transaction(async (tx) => {
+    await lockTimeSlot(tx, slotId);
+    const slot = await tx.timeSlot.findUnique({ where: { id: slotId } });
+    if (!slot || slot.turfId !== turfId) throw new ApiError(404, 'Time slot not found');
+    const booking = await tx.booking.findFirst({ where: { timeSlotId: slotId }, select: { id: true } });
+    if (booking) throw new ApiError(409, 'This slot has booking history. Block it instead of deleting it.');
+    await tx.timeSlot.delete({ where: { id: slotId } });
+  });
 }
 
 export async function getAvailability(turfId: number, dateStr: string) {

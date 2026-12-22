@@ -3,13 +3,13 @@ import { ApiError } from '../utils/ApiError';
 import type { CreateBookingInput } from '../validators/booking.validator';
 import { notify } from './notification.service';
 import { expirePendingBookings } from './bookingExpiration.service';
+import { lockTimeSlot } from './timeSlotLock';
 
 export async function createBooking(userId: number, input: CreateBookingInput) {
   const { turfId, timeSlotId, sportId, bookingDate } = input;
 
-  // One round-trip for all validation inputs instead of three sequential lookups.
-  const [slot, turf, turfSport] = await Promise.all([
-    prisma.timeSlot.findUnique({ where: { id: timeSlotId } }),
+  // Fetch turf and sport information together.
+  const [turf, turfSport] = await Promise.all([
     prisma.turf.findUnique({
       where: { id: turfId },
       select: { id: true, ownerId: true, name: true, status: true },
@@ -19,13 +19,6 @@ export async function createBooking(userId: number, input: CreateBookingInput) {
       select: { sportId: true },
     }),
   ]);
-
-  if (!slot || slot.turfId !== turfId) {
-    throw new ApiError(404, 'Time slot not found for this turf');
-  }
-  if (!slot.isActive) {
-    throw new ApiError(400, 'This slot is not currently available');
-  }
 
   // B2: Ensure only APPROVED turfs can be booked
   if (!turf) {
@@ -50,32 +43,37 @@ export async function createBooking(userId: number, input: CreateBookingInput) {
     throw new ApiError(400, 'Cannot book a date in the past');
   }
 
-  if (dateObj.getUTCDay() !== slot.dayOfWeek) {
-    throw new ApiError(400, "Selected date does not fall on this slot's day of the week");
-  }
-
   // Release expired holds immediately, even between worker runs.
   await expirePendingBookings({ timeSlotId });
 
   const activeKey = `${timeSlotId}#${bookingDate}`;
 
   try {
-    const booking = await prisma.booking.create({
-      data: {
-        userId,
-        turfId,
-        timeSlotId,
-        sportId,
-        bookingDate: dateObj,
-        totalPrice: slot.price,
-        status: 'PENDING',
-        activeKey,
-      },
-      include: {
-        turf: { select: { id: true, name: true, city: true, address: true } },
-        timeSlot: { select: { id: true, startTime: true, endTime: true, price: true } },
-        sport: { select: { id: true, name: true } },
-      },
+    const booking = await prisma.$transaction(async (tx) => {
+      await lockTimeSlot(tx, timeSlotId);
+      const slot = await tx.timeSlot.findUnique({ where: { id: timeSlotId } });
+      if (!slot || slot.turfId !== turfId) throw new ApiError(404, 'Time slot not found for this turf');
+      if (!slot.isActive) throw new ApiError(400, 'This slot is not currently available');
+      if (dateObj.getUTCDay() !== slot.dayOfWeek) {
+        throw new ApiError(400, "Selected date does not fall on this slot's day of the week");
+      }
+      return tx.booking.create({
+        data: {
+          userId,
+          turfId,
+          timeSlotId,
+          sportId,
+          bookingDate: dateObj,
+          totalPrice: slot.price,
+          status: 'PENDING',
+          activeKey,
+        },
+        include: {
+          turf: { select: { id: true, name: true, city: true, address: true } },
+          timeSlot: { select: { id: true, startTime: true, endTime: true, price: true } },
+          sport: { select: { id: true, name: true } },
+        },
+      });
     });
 
     // Notify user & turf owner without blocking the response.
